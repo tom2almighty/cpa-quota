@@ -16,7 +16,7 @@ import (
 const (
 	copilotUserURL = "https://api.github.com/copilot_internal/user"
 	// copilotUserAgent mirrors CLIProxyAPI's Copilot CLI baseline (internal/auth/copilot/client.go).
-	copilotUserAgent = "copilot/1.0.114"
+	copilotUserAgent = "copilot/1.0.117"
 )
 
 var copilotTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
