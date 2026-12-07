@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"cpa-quota/internal/model"
 )
@@ -61,11 +63,11 @@ func (codexProvider) Fetch(ctx *Context) (model.QuotaFetchResponse, error) {
 			response.Summary = append(response.Summary, model.QuotaMetric{Key: "credits", Label: "Credits", Value: balance})
 		}
 	}
-	if count, ok := codexResetCreditCount(ctx, headers, siwc); ok {
+	if creditsInfo, ok := fetchCodexResetCredits(ctx, headers, siwc); ok {
 		response.Summary = append(response.Summary, model.QuotaMetric{
 			Key:   "reset_credits",
 			Label: "Reset credits",
-			Value: float64(count),
+			Value: float64(creditsInfo.availableCount),
 			Unit:  "times",
 		})
 	}
@@ -78,13 +80,27 @@ func (codexProvider) Reset(ctx *Context) (model.QuotaResetResponse, error) {
 		return model.QuotaResetResponse{}, fmt.Errorf("codex credential is missing an access token")
 	}
 	headers := codexHeaders(ctx, token, siwc)
-	count, ok := codexResetCreditCount(ctx, headers, siwc)
-	if !ok || count <= 0 {
+	creditsInfo, ok := fetchCodexResetCredits(ctx, headers, siwc)
+	if !ok || creditsInfo.availableCount <= 0 {
 		return model.QuotaResetResponse{Success: false, Message: "no Codex reset credits available"}, nil
 	}
-	key := "codex|" + ctx.AuthIndex
-	body, _ := json.Marshal(map[string]string{"redeem_request_id": resetRequestID(key)})
-	resp, err := ctx.HTTP.Do(http.MethodPost, codexResetConsumeURL, headers, body)
+	var key string
+	var bodyMap map[string]string
+	if len(creditsInfo.selectableIDs) > 0 {
+		creditID := creditsInfo.selectableIDs[0]
+		key = "codex|" + ctx.AuthIndex + "|" + creditID
+		bodyMap = map[string]string{
+			"credit_id":         creditID,
+			"redeem_request_id": resetRequestID(key),
+		}
+	} else if creditsInfo.hasCreditsList {
+		return model.QuotaResetResponse{Success: false, Message: "no selectable Codex reset credits available"}, nil
+	} else {
+		key = "codex|" + ctx.AuthIndex
+		bodyMap = map[string]string{"redeem_request_id": resetRequestID(key)}
+	}
+	body, _ := json.Marshal(bodyMap)
+	resp, err := ctx.HTTP.Do(http.MethodPost, codexResetConsumeURL, codexResetHeaders(headers, siwc), body)
 	if err != nil {
 		return model.QuotaResetResponse{}, err
 	}
@@ -233,7 +249,13 @@ func addCodexLimit(group *model.QuotaGroup, raw any, prefix string, ctx *Context
 	}
 }
 
-func codexResetCreditCount(ctx *Context, headers map[string]string, siwc bool) (int, bool) {
+type codexResetCredits struct {
+	availableCount int
+	hasCreditsList bool
+	selectableIDs  []string
+}
+
+func codexResetHeaders(headers map[string]string, siwc bool) map[string]string {
 	resetHeaders := make(map[string]string, len(headers)+3)
 	for key, value := range headers {
 		resetHeaders[key] = value
@@ -244,27 +266,64 @@ func codexResetCreditCount(ctx *Context, headers map[string]string, siwc bool) (
 	if !siwc {
 		resetHeaders["Originator"] = "Codex Desktop"
 	}
-	resp, err := ctx.HTTP.Do(http.MethodGet, codexResetCreditsURL, resetHeaders, nil)
+	return resetHeaders
+}
+
+func fetchCodexResetCredits(ctx *Context, headers map[string]string, siwc bool) (codexResetCredits, bool) {
+	resp, err := ctx.HTTP.Do(http.MethodGet, codexResetCreditsURL, codexResetHeaders(headers, siwc), nil)
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, false
+		return codexResetCredits{}, false
 	}
 	var payload map[string]any
 	if json.Unmarshal(resp.Body, &payload) != nil {
-		return 0, false
+		return codexResetCredits{}, false
+	}
+	creditsRaw, hasCreditsList := payload["credits"].([]any)
+	type creditEntry struct {
+		id        string
+		expiresAt time.Time
+	}
+	var entries []creditEntry
+	availableFromList := 0
+	for _, raw := range creditsRaw {
+		record, ok := raw.(map[string]any)
+		if !ok || asString(record["status"]) != "available" {
+			continue
+		}
+		availableFromList++
+		resetType := firstNonEmpty(asString(record["reset_type"]), asString(record["resetType"]))
+		if resetType != "" && resetType != "codex_rate_limits" {
+			continue
+		}
+		creditID := asString(record["id"])
+		if creditID == "" {
+			continue
+		}
+		expiresAt := parseTime(firstNonEmpty(asString(record["expires_at"]), asString(record["expiresAt"])))
+		if expiresAt.IsZero() || !expiresAt.After(ctx.Now) {
+			continue
+		}
+		entries = append(entries, creditEntry{id: creditID, expiresAt: expiresAt})
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].expiresAt.Before(entries[j].expiresAt)
+	})
+	selectableIDs := make([]string, len(entries))
+	for i, entry := range entries {
+		selectableIDs[i] = entry.id
+	}
+	result := codexResetCredits{
+		hasCreditsList: hasCreditsList,
+		selectableIDs:  selectableIDs,
 	}
 	if count, ok := mapNumber(payload["available_count"]); ok {
-		return int(count), true
+		result.availableCount = int(count)
+		return result, true
 	}
 	if count, ok := mapNumber(payload["availableCount"]); ok {
-		return int(count), true
+		result.availableCount = int(count)
+		return result, true
 	}
-	credits := getArray(payload, "credits")
-	available := 0
-	for _, raw := range credits {
-		record, ok := raw.(map[string]any)
-		if ok && record["status"] == "available" {
-			available++
-		}
-	}
-	return available, true
+	result.availableCount = availableFromList
+	return result, true
 }

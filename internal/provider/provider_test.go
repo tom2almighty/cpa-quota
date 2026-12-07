@@ -888,4 +888,90 @@ func TestAntigravityFetchValidationRequired(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("parses wrapped response.error and flat top-level details", func(t *testing.T) {
+		wrapped := parseAntigravityValidationError(403, []byte(fmt.Sprintf(
+			`{"response":{"error":{"message":"Wrapped verify.","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":%q}}]}}}`,
+			link,
+		)))
+		if wrapped == nil || wrapped.url != link || wrapped.message != "Wrapped verify." {
+			t.Fatalf("wrapped = %#v", wrapped)
+		}
+
+		flat := parseAntigravityValidationError(403, []byte(fmt.Sprintf(
+			`{"message":"Flat verify.","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validationUrl":%q}}]}`,
+			link,
+		)))
+		if flat == nil || flat.url != link || flat.message != "Flat verify." {
+			t.Fatalf("flat = %#v", flat)
+		}
+	})
+}
+
+func TestCodexResetSelectsEarliestValidCreditID(t *testing.T) {
+	captured := map[string]capturedCall{}
+	ctx := contextForCapture(t, "codex", `{"access_token":"tok","account_id":"acc"}`, nil, map[string]fakeResponse{
+		codexResetCreditsURL: {
+			status: 200,
+			body: `{
+				"available_count": 4,
+				"credits": [
+					{"id":"expired-1","status":"available","reset_type":"codex_rate_limits","expires_at":"2020-01-01T00:00:00Z"},
+					{"id":"other-type","status":"available","reset_type":"something_else","expires_at":"2099-01-02T00:00:00Z"},
+					{"id":"later-id","status":"available","reset_type":"codex_rate_limits","expires_at":"2099-02-01T00:00:00Z"},
+					{"id":"earliest-id","status":"available","reset_type":"codex_rate_limits","expires_at":"2099-01-10T00:00:00Z"}
+				]
+			}`,
+		},
+		codexResetConsumeURL: {status: 200, body: `{"code":"reset"}`},
+	}, captured)
+
+	resp, err := (codexProvider{}).Reset(ctx)
+	if err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if !resp.Success || resp.Message != "reset" {
+		t.Fatalf("reset response = %#v", resp)
+	}
+	consume, ok := captured[codexResetConsumeURL]
+	if !ok {
+		t.Fatal("consume endpoint was not called")
+	}
+	if len(consume.header["OpenAI-Beta"]) != 1 || consume.header["OpenAI-Beta"][0] != "codex-1" || consume.header.Get("Originator") != "Codex Desktop" {
+		t.Fatalf("unexpected consume headers: %#v", consume.header)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(consume.body, &payload); err != nil {
+		t.Fatalf("decode consume body: %v", err)
+	}
+	if payload["credit_id"] != "earliest-id" || payload["redeem_request_id"] == "" {
+		t.Fatalf("unexpected consume payload: %#v", payload)
+	}
+}
+
+func TestCodexResetSkipsConsumeWhenCreditsListHasNoSelectableEntries(t *testing.T) {
+	captured := map[string]capturedCall{}
+	ctx := contextForCapture(t, "codex", `{"access_token":"tok"}`, nil, map[string]fakeResponse{
+		codexResetCreditsURL: {
+			status: 200,
+			body: `{
+				"available_count": 1,
+				"credits": [
+					{"id":"expired-1","status":"available","reset_type":"codex_rate_limits","expires_at":"2020-01-01T00:00:00Z"}
+				]
+			}`,
+		},
+		codexResetConsumeURL: {status: 200, body: `{"code":"reset"}`},
+	}, captured)
+
+	resp, err := (codexProvider{}).Reset(ctx)
+	if err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	if resp.Success {
+		t.Fatalf("expected reset failure, got %#v", resp)
+	}
+	if _, called := captured[codexResetConsumeURL]; called {
+		t.Fatal("consume should not be called when credits[] has no selectable entries")
+	}
 }

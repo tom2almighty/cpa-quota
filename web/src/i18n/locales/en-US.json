@@ -43,6 +43,8 @@
     "tos_violation": "TOS Violation",
     "tos_violation_hint": "Disabled by CPA after an upstream 403 TOS_VIOLATION response (the quota endpoint may still report balance)",
     "tos_appeal_default": "Open appeal link",
+    "account_on_hold": "Account on hold",
+    "account_on_hold_hint": "Disabled by CPA after Claude OAuth refresh returned account_on_hold",
     "open_verification_link": "Open verification link"
   },
   "claude_reset": {

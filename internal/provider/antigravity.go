@@ -21,7 +21,7 @@ var antigravityQuotaURLs = []string{
 // family, platform metadata and release changelist. Keep it aligned with the Hub
 // release CLIProxyAPI emulates (internal/misc/antigravity_version.go); Cloud Code
 // rejects newer models for clients below 2.23.0.
-const antigravityUserAgent = "antigravity/hub/2.36.0 (aidev_client; os_type=darwin; arch=arm64; cl=1031268331)"
+const antigravityUserAgent = "antigravity/hub/2.37.0 (aidev_client; os_type=darwin; arch=arm64; cl=1033035865)"
 
 type antigravityProvider struct{}
 
@@ -140,9 +140,17 @@ func parseAntigravityValidationError(statusCode int, body []byte) *antigravityVa
 	}
 	errObj := getMap(payload, "error")
 	if errObj == nil {
-		return nil
+		if respObj := getMap(payload, "response"); respObj != nil {
+			errObj = getMap(respObj, "error")
+		}
 	}
-	details := getArray(errObj, "details")
+	var details []any
+	if errObj != nil {
+		details = getArray(errObj, "details")
+	}
+	if len(details) == 0 {
+		details = getArray(payload, "details")
+	}
 	if len(details) == 0 {
 		return nil
 	}
@@ -168,7 +176,13 @@ func parseAntigravityValidationError(statusCode int, body []byte) *antigravityVa
 	if !required && validationURL == "" {
 		return nil
 	}
-	message := asString(errObj["message"])
+	message := ""
+	if errObj != nil {
+		message = asString(errObj["message"])
+	}
+	if message == "" {
+		message = asString(payload["message"])
+	}
 	if message == "" {
 		message = "Google account verification is required"
 	}

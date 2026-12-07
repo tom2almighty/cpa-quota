@@ -182,6 +182,7 @@ function QuotaCard({
   const appealUrl = credential.tos_appeal_url?.trim() ?? "";
   const safeAppealUrl = /^https?:\/\//i.test(appealUrl) ? appealUrl : "";
   const isTosViolation = credential.status_message === "tos_violation" || Boolean(safeAppealUrl);
+  const isAccountOnHold = credential.status_message === "account_on_hold";
 
   return (
     <Card size="sm" className="gap-2">
@@ -203,6 +204,10 @@ function QuotaCard({
               {isTosViolation ? (
                 <Badge variant="destructive" className="text-xs font-normal" title={t("quota.tos_violation_hint")}>
                   {t("quota.tos_violation")}
+                </Badge>
+              ) : isAccountOnHold ? (
+                <Badge variant="destructive" className="text-xs font-normal" title={t("quota.account_on_hold_hint")}>
+                  {t("quota.account_on_hold")}
                 </Badge>
               ) : (
                 credential.disabled && (
